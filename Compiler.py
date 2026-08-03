@@ -86,8 +86,8 @@ FILE_CONFIGS = {
         'compile_method': 'direct'
     },
     'vsndevts': {
-        'content_subdir': 'sounds',
-        'game_subdir': 'sounds',
+        'content_subdir': 'soundevents/voscripts',
+        'game_subdir': 'soundevents/voscripts',
         'output_ext': '.vsndevts_c',
         'needs_xml': False,
         'compile_method': 'direct'
@@ -274,18 +274,30 @@ def update_xml(png_name):
 def compile_direct(file_path):
     cmd = f'"{COMPILER}" -f "{file_path}"'
     try:
-        subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=60)
-        return True
-    except:
-        return False
+        result = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=60)
+        output = (result.stdout or "") + (result.stderr or "")
+        return result.returncode == 0, output
+    except Exception as e:
+        return False, str(e)
 
 def compile_with_xml(content_dir):
     cmd = f'"{COMPILER}" -r "{content_dir}\\*.*"'
     try:
-        subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=60)
-        return True
-    except:
-        return False
+        result = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=60)
+        output = (result.stdout or "") + (result.stderr or "")
+        return result.returncode == 0, output
+    except Exception as e:
+        return False, str(e)
+
+def print_compiler_output(output):
+    if not output or not output.strip():
+        return
+    if HAS_RICH:
+        console.print(Panel(output.strip(), title="resourcecompiler.exe output", border_style="red", expand=False))
+    else:
+        print("--- resourcecompiler.exe output ---")
+        print(output.strip())
+        print("------------------------------------")
 
 def process_file(file_path):
     ext = file_path.suffix[1:].lower()
@@ -307,19 +319,21 @@ def process_file(file_path):
     dest_file = os.path.join(content_dir, file_name)
     try:
         shutil.copy2(file_path, dest_file)
-    except:
+    except Exception as e:
         console.print("[red]Failed (copy)[/red]") if HAS_RICH else print("Failed (copy)")
+        print_compiler_output(str(e))
         return False
 
     if config['compile_method'] == 'xml':
         update_xml(file_name)
-        if not compile_with_xml(content_dir):
-            console.print("[red]Failed (compile)[/red]") if HAS_RICH else print("Failed (compile)")
-            return False
+        ok, compile_output = compile_with_xml(content_dir)
     else:
-        if not compile_direct(dest_file):
-            console.print("[red]Failed (compile)[/red]") if HAS_RICH else print("Failed (compile)")
-            return False
+        ok, compile_output = compile_direct(dest_file)
+
+    if not ok:
+        console.print("[red]Failed (compile)[/red]") if HAS_RICH else print("Failed (compile)")
+        print_compiler_output(compile_output)
+        return False
 
     time.sleep(1)
 
@@ -332,6 +346,12 @@ def process_file(file_path):
     
     if not os.path.exists(compiled_file):
         console.print("[red]Failed (output not found)[/red]") if HAS_RICH else print("Failed (output not found)")
+        print_compiler_output(compile_output)
+        if not (compile_output and compile_output.strip()):
+            if HAS_RICH:
+                console.print(f"[dim]Expected file: {compiled_file}[/dim]")
+            else:
+                print(f"Expected file: {compiled_file}")
         return False
         
     final_output = OUTPUT_DIR / final_name
@@ -345,8 +365,9 @@ def process_file(file_path):
             shutil.move(final_game, final_output)
         else:
             shutil.move(compiled_file, final_output)
-    except:
+    except Exception as e:
         console.print("[red]Failed (move)[/red]") if HAS_RICH else print("Failed (move)")
+        print_compiler_output(str(e))
         return False
 
     try:
@@ -414,8 +435,18 @@ def main():
         console.print(summary)
     else:
         print(f"\nCompleted: {success_count} successful, {fail_count} failed")
-    
-    input("\nPress Enter to exit...")
+
+    if fail_count == 0 and success_count > 0:
+        for remaining in (3, 2, 1):
+            if HAS_RICH:
+                console.print(f"[dim]Closing in {remaining}...[/dim]", end="\r")
+            else:
+                print(f"Closing in {remaining}...", end="\r")
+            time.sleep(1)
+        if HAS_RICH:
+            console.print(" " * 30, end="\r")
+    else:
+        input("\nPress Enter to exit...")
 
 if __name__ == "__main__":
     main()
