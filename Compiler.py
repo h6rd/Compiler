@@ -50,6 +50,13 @@ FILE_CONFIGS = {
         'needs_xml': False,
         'compile_method': 'direct'
     },
+    'js': {
+        'content_subdir': 'panorama/scripts',
+        'game_subdir': 'panorama/scripts',
+        'output_ext': '.vjs_c',
+        'needs_xml': False,
+        'compile_method': 'direct'
+    },
     'xml': {
         'content_subdir': 'panorama/layout',
         'game_subdir': 'panorama/layout',
@@ -75,6 +82,13 @@ FILE_CONFIGS = {
         'content_subdir': 'sounds',
         'game_subdir': 'sounds',
         'output_ext': '.vsnd_c',
+        'needs_xml': False,
+        'compile_method': 'direct'
+    },
+    'vsndevts': {
+        'content_subdir': 'sounds',
+        'game_subdir': 'sounds',
+        'output_ext': '.vsndevts_c',
         'needs_xml': False,
         'compile_method': 'direct'
     }
@@ -358,9 +372,9 @@ def main():
     if not all_files:
         print_status("No supported files found", "warning")
         if HAS_RICH:
-            console.print("\n[dim]Supported formats:[/dim] png, css, xml, vpcf, mp3, wav")
+            console.print("\n[dim]Supported formats:[/dim] png, css, js, xml, vpcf, mp3, wav")
         else:
-            print("\nSupported formats: png, css, xml, vpcf, mp3, wav")
+            print("\nSupported formats: png, css, js, xml, vpcf, mp3, wav")
         input("\nPress Enter to exit...")
         return
 

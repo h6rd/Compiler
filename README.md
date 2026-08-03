@@ -23,6 +23,8 @@ The script automatically detects source files and compiles them into compiled fo
 | `.vpcf` | `.vpcf_c` |
 | `.xml` | `.vxml_c` |
 | `.css` | `.vcss_c` |
+| `.vsndevts` | `.vsndevts_c` |
+| `.js` | `.vjs_c` |
 
 ---
 
