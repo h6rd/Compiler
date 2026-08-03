@@ -372,9 +372,9 @@ def main():
     if not all_files:
         print_status("No supported files found", "warning")
         if HAS_RICH:
-            console.print("\n[dim]Supported formats:[/dim] png, css, js, xml, vpcf, mp3, wav")
+            console.print("\n[dim]Supported formats:[/dim] png, css, js, xml, vpcf, mp3, wav, js, vsndevts")
         else:
-            print("\nSupported formats: png, css, js, xml, vpcf, mp3, wav")
+            print("\nSupported formats: png, css, js, xml, vpcf, mp3, wav, js, vsndevts")
         input("\nPress Enter to exit...")
         return
 
