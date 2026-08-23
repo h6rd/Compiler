@@ -233,65 +233,70 @@ def validate_dota_path(path, verbose=False):
 
     return compiler_exists and game_folder_exists
 
-def search_all_drives():
-    print_status("Searching for Dota 2 across all drives...")
-
-    available_drives = [f"{letter}:\\" for letter in string.ascii_uppercase if os.path.exists(f"{letter}:\\")]
-
-    common_paths = [
-        "SteamLibrary\\steamapps\\common\\dota 2 beta",
-        "Steam\\steamapps\\common\\dota 2 beta",
-        "Program Files (x86)\\Steam\\steamapps\\common\\dota 2 beta",
-        "Program Files\\Steam\\steamapps\\common\\dota 2 beta",
-    ]
+def get_steam_library_paths(steam_path):
+    paths = [os.path.join(steam_path, "steamapps", "common", "dota 2 beta")]
     
-    for drive in available_drives:
-        for path in common_paths:
-            full_path = os.path.join(drive, path)
-            if os.path.exists(full_path) and validate_dota_path(full_path):
-                print_status(f"Found Dota 2 at {full_path}", "success")
-                return full_path
-    return None
-
-def find_dota_in_steam_root(steam_path):
-    default_dota = os.path.join(steam_path, "steamapps", "common", "dota 2 beta")
-    if os.path.exists(default_dota):
-        if validate_dota_path(default_dota, verbose=True):
-            return default_dota
-
     library_file = os.path.join(steam_path, "steamapps", "libraryfolders.vdf")
     if os.path.exists(library_file):
         try:
             with open(library_file, 'r', encoding='utf-8') as f:
                 content = f.read()
 
-            paths = re.findall(r'"path"\s+"([^"]+)"', content)
-            for lib_path in paths:
+            lib_paths = re.findall(r'"path"\s+"([^"]+)"', content)
+            for lib_path in lib_paths:
                 lib_path = lib_path.replace("\\\\", "\\")
-                dota_path = os.path.join(lib_path, "steamapps", "common", "dota 2 beta")
-                if os.path.exists(dota_path):
-                    if validate_dota_path(dota_path, verbose=True):
-                        return dota_path
+                paths.append(os.path.join(lib_path, "steamapps", "common", "dota 2 beta"))
         except Exception as e:
             print_status(f"Error parsing library folders: {e}", "error")
-    return None
+            
+    return paths
 
 def find_dota_path():
+    possible_paths = []
+    steam_path_used = None
+
     if IS_WINDOWS:
         steam_path = find_steam_path()
         if steam_path:
+            steam_path_used = steam_path
             print_status("Found Steam")
-            dota_path = find_dota_in_steam_root(steam_path)
-            if dota_path:
-                return dota_path
-        return search_all_drives()
+            possible_paths.extend(get_steam_library_paths(steam_path))
+            
+        available_drives = [f"{letter}:\\" for letter in string.ascii_uppercase if os.path.exists(f"{letter}:\\")]
+        common_paths = [
+            "SteamLibrary\\steamapps\\common\\dota 2 beta",
+            "Steam\\steamapps\\common\\dota 2 beta",
+            "Program Files (x86)\\Steam\\steamapps\\common\\dota 2 beta",
+            "Program Files\\Steam\\steamapps\\common\\dota 2 beta",
+        ]
+        for drive in available_drives:
+            for cp in common_paths:
+                possible_paths.append(os.path.join(drive, cp))
+    else:
+        roots = find_steam_roots_unix()
+        for steam_path in roots:
+            print_status(f"Checking Steam at {steam_path}")
+            possible_paths.extend(get_steam_library_paths(steam_path))
 
-    roots = find_steam_roots_unix()
-    for steam_path in roots:
-        print_status(f"Checking Steam at {steam_path}")
-        dota_path = find_dota_in_steam_root(steam_path)
-        if dota_path:
-            return dota_path
+    unique_paths = []
+    for p in possible_paths:
+        norm_p = os.path.normpath(p)
+        if norm_p not in unique_paths:
+            unique_paths.append(norm_p)
+
+    invalid_existing_paths = []
+    for path in unique_paths:
+        if os.path.exists(path):
+            if validate_dota_path(path, verbose=False):
+                if IS_WINDOWS and steam_path_used and len(possible_paths) > len(get_steam_library_paths(steam_path_used)):
+                    print_status(f"Found Dota 2 at {path}", "success")
+                return path
+            else:
+                invalid_existing_paths.append(path)
+
+    for path in invalid_existing_paths:
+        validate_dota_path(path, verbose=True)
+        
     return None
 
 def download_compiler(dota_path):
