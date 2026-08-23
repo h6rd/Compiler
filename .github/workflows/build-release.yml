@@ -25,6 +25,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Path Compiler
           Copy-Item dist\Compiler.exe Compiler\Compiler.exe
+          Copy-Item d2pfx_compiler.zip Compiler\d2pfx_compiler.zip
           Compress-Archive -Path Compiler -DestinationPath Compiler-Win.zip
 
       - uses: actions/upload-artifact@v4
@@ -42,15 +43,16 @@ jobs:
           python-version: '3.11'
 
       - name: Install dependencies
-        run: pip install pyinstaller rich
+        run: pip install pyinstaller rich certifi
 
       - name: Build
-        run: pyinstaller --onefile --console --collect-all rich --name "Compiler" Compiler.py
+        run: pyinstaller --onefile --console --collect-all rich --name "Compiler" --add-data "$(python -c 'import certifi; print(certifi.where())'):certifi" Compiler.py
 
       - name: Zip
         run: |
           mkdir Compiler
           cp dist/Compiler Compiler/Compiler
+          cp d2pfx_compiler.zip Compiler/d2pfx_compiler.zip
           zip -r Compiler-Linux.zip Compiler
 
       - uses: actions/upload-artifact@v4

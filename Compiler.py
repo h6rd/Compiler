@@ -6,6 +6,7 @@ import time
 import platform
 import string
 import zipfile
+import ssl
 import urllib.request
 import re
 from pathlib import Path
@@ -51,6 +52,7 @@ DOTA_GAME = None
 COMPILER = None
 
 COMPILER_URL = "https://raw.githubusercontent.com/h6rd/Compiler/refs/heads/main/d2pfx_compiler.zip"
+LOCAL_COMPILER_ZIP = SCRIPT_DIR / "d2pfx_compiler.zip"
 
 FILE_CONFIGS = {
     'png': {
@@ -149,6 +151,32 @@ def print_status(message, status="info"):
     else:
         prefix = {"success": "[OK]", "error": "[ERR]", "warning": "[WARN]", "info": "→"}.get(status, "→")
         print(f"{prefix} {message}")
+
+def get_ssl_context():
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        pass
+
+    for path in (
+        "/etc/ssl/certs/ca-certificates.crt",
+        "/etc/pki/tls/certs/ca-bundle.crt",
+        "/etc/ssl/cert.pem",
+        "/etc/ssl/ca-bundle.pem",
+    ):
+        if os.path.exists(path):
+            try:
+                return ssl.create_default_context(cafile=path)
+            except Exception:
+                continue
+
+    return ssl.create_default_context()
+
+def download_url_to_file(url, dest_path, timeout=30):
+    ctx = get_ssl_context()
+    with urllib.request.urlopen(url, context=ctx, timeout=timeout) as response, open(dest_path, "wb") as out_file:
+        shutil.copyfileobj(response, out_file)
 
 def find_steam_path_windows():
     try:
@@ -268,32 +296,47 @@ def find_dota_path():
 
 def download_compiler(dota_path):
     print_status("Downloading compiler addon[white]...[/white]")
-    
+
     content_addons = os.path.join(dota_path, "content", "dota_addons")
     game_addons = os.path.join(dota_path, "game", "dota_addons")
 
     os.makedirs(content_addons, exist_ok=True)
     os.makedirs(game_addons, exist_ok=True)
-    
-    zip_path = os.path.join(SCRIPT_DIR, "d2pfx_compiler.zip")
-    
+
+    downloaded_zip_path = os.path.join(SCRIPT_DIR, "d2pfx_compiler_download.tmp.zip")
+    zip_path = None
+    is_temp_download = False
+
     try:
-        urllib.request.urlretrieve(COMPILER_URL, zip_path)
+        download_url_to_file(COMPILER_URL, downloaded_zip_path)
+        zip_path = downloaded_zip_path
+        is_temp_download = True
+    except Exception as e:
+        if os.path.exists(LOCAL_COMPILER_ZIP):
+            print_status(f"Download failed ({e}), using local fallback: {LOCAL_COMPILER_ZIP.name}", "warning")
+            zip_path = str(LOCAL_COMPILER_ZIP)
+        else:
+            print_status(f"Failed to download addon: {e}", "error")
+            print_status(f"Place {LOCAL_COMPILER_ZIP.name} next to the script to work offline.", "info")
+            return False
+
+    try:
         with zipfile.ZipFile(zip_path, 'r') as zip_ref:
             zip_ref.extractall(content_addons)
 
         game_img_compiler = os.path.join(game_addons, "d2pfx_compiler")
         os.makedirs(os.path.join(game_img_compiler, "panorama", "images"), exist_ok=True)
         print_status("Addon installed successfully", "success")
+    except Exception as e:
+        print_status(f"Failed to extract addon archive: {e}", "error")
+        return False
 
+    if is_temp_download:
         try:
             os.remove(zip_path)
         except:
             pass
-        return True
-    except Exception as e:
-        print_status(f"Failed to download addon: {e}", "error")
-        return False
+    return True
 
 def extract_workshop_tools(dota_path):
     compiler_check = os.path.join(dota_path, "game", "bin", "win64", "resourcecompiler.exe")
