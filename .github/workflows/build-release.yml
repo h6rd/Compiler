@@ -32,8 +32,34 @@ jobs:
           name: windows-build
           path: Compiler-Win.zip
 
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install pyinstaller rich
+
+      - name: Build
+        run: pyinstaller --onefile --console --collect-all rich --name "Compiler" Compiler.py
+
+      - name: Zip
+        run: |
+          mkdir Compiler
+          cp dist/Compiler Compiler/Compiler
+          zip -r Compiler-Linux.zip Compiler
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-build
+          path: Compiler-Linux.zip
+
   release:
-    needs: [build-windows]
+    needs: [build-windows, build-linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -42,8 +68,13 @@ jobs:
         with:
           name: windows-build
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-build
+
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
             Compiler-Win.zip
+            Compiler-Linux.zip

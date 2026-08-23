@@ -3,12 +3,19 @@ import sys
 import shutil
 import subprocess
 import time
-import winreg
+import platform
 import string
 import zipfile
 import urllib.request
 import re
 from pathlib import Path
+
+IS_WINDOWS = platform.system() == "Windows"
+IS_LINUX = platform.system() == "Linux"
+IS_MAC = platform.system() == "Darwin"
+
+if IS_WINDOWS:
+    import winreg
 
 try:
     from rich.console import Console
@@ -28,6 +35,16 @@ else:
     SCRIPT_DIR = Path(__file__).parent
 
 OUTPUT_DIR = SCRIPT_DIR
+
+RESCOMP_OVERRIDE_DIR = SCRIPT_DIR / "bin" / "resourcecompiler"
+
+TOOLS_SUBPATHS = [
+    os.path.join("game", "bin"),
+    os.path.join("game", "core"),
+    os.path.join("game", "dota", "bin"),
+    os.path.join("game", "dota", "tools"),
+    os.path.join("game", "dota", "gameinfo.gi"),
+]
 
 DOTA_CONTENT = None
 DOTA_GAME = None
@@ -133,7 +150,7 @@ def print_status(message, status="info"):
         prefix = {"success": "[OK]", "error": "[ERR]", "warning": "[WARN]", "info": "→"}.get(status, "→")
         print(f"{prefix} {message}")
 
-def find_steam_path():
+def find_steam_path_windows():
     try:
         key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Valve\Steam")
         steam_path = winreg.QueryValueEx(key, "InstallPath")[0]
@@ -148,17 +165,45 @@ def find_steam_path():
         except:
             return None
 
-def validate_dota_path(path):
+def find_steam_roots_unix():
+    home = os.path.expanduser("~")
+    if IS_MAC:
+        candidates = [os.path.join(home, "Library", "Application Support", "Steam")]
+    else:
+        candidates = [
+            os.path.join(home, ".local", "share", "Steam"),
+            os.path.join(home, ".steam", "steam"),
+            os.path.join(home, ".steam", "root"),
+            os.path.join(home, ".var", "app", "com.valvesoftware.Steam", "data", "Steam"),
+        ]
+    return [c for c in candidates if os.path.exists(c)]
+
+def find_steam_path():
+    if IS_WINDOWS:
+        return find_steam_path_windows()
+    roots = find_steam_roots_unix()
+    return roots[0] if roots else None
+
+def validate_dota_path(path, verbose=False):
     if not os.path.exists(path):
+        if verbose:
+            print_status(f"  Path does not exist: {path}", "warning")
         return False
-    
+
     compiler_path = os.path.join(path, "game", "bin", "win64", "resourcecompiler.exe")
     game_folder = os.path.join(path, "game", "dota")
-    
-    if not os.path.exists(compiler_path) or not os.path.exists(game_folder):
-        return False
-        
-    return True
+
+    compiler_exists = os.path.exists(compiler_path)
+    game_folder_exists = os.path.exists(game_folder)
+
+    if verbose:
+        if not compiler_exists:
+            print_status(f"  Found {path}, but resourcecompiler.exe is missing ({compiler_path})", "warning")
+            print_status("  Looks like \"Dota 2 Workshop Tools\" isn't installed in Steam (Steam -> Dota 2 -> DLC -> Workshop Tools)", "warning")
+        if not game_folder_exists:
+            print_status(f"  Missing folder: {game_folder}", "warning")
+
+    return compiler_exists and game_folder_exists
 
 def search_all_drives():
     print_status("Searching for Dota 2 across all drives...")
@@ -180,31 +225,46 @@ def search_all_drives():
                 return full_path
     return None
 
-def find_dota_path():
-    steam_path = find_steam_path()
-    
-    if steam_path:
-        print_status("Found Steam")
-        default_dota = os.path.join(steam_path, "steamapps", "common", "dota 2 beta")
-        if os.path.exists(default_dota) and validate_dota_path(default_dota):
+def find_dota_in_steam_root(steam_path):
+    default_dota = os.path.join(steam_path, "steamapps", "common", "dota 2 beta")
+    if os.path.exists(default_dota):
+        if validate_dota_path(default_dota, verbose=True):
             return default_dota
 
-        library_file = os.path.join(steam_path, "steamapps", "libraryfolders.vdf")
-        if os.path.exists(library_file):
-            try:
-                with open(library_file, 'r', encoding='utf-8') as f:
-                    content = f.read()
+    library_file = os.path.join(steam_path, "steamapps", "libraryfolders.vdf")
+    if os.path.exists(library_file):
+        try:
+            with open(library_file, 'r', encoding='utf-8') as f:
+                content = f.read()
 
-                paths = re.findall(r'"path"\s+"([^"]+)"', content)
-                for lib_path in paths:
-                    lib_path = lib_path.replace("\\\\", "\\")
-                    dota_path = os.path.join(lib_path, "steamapps", "common", "dota 2 beta")
-                    if os.path.exists(dota_path) and validate_dota_path(dota_path):
+            paths = re.findall(r'"path"\s+"([^"]+)"', content)
+            for lib_path in paths:
+                lib_path = lib_path.replace("\\\\", "\\")
+                dota_path = os.path.join(lib_path, "steamapps", "common", "dota 2 beta")
+                if os.path.exists(dota_path):
+                    if validate_dota_path(dota_path, verbose=True):
                         return dota_path
-            except Exception as e:
-                print_status(f"Error parsing library folders: {e}", "error")
-    
-    return search_all_drives()
+        except Exception as e:
+            print_status(f"Error parsing library folders: {e}", "error")
+    return None
+
+def find_dota_path():
+    if IS_WINDOWS:
+        steam_path = find_steam_path()
+        if steam_path:
+            print_status("Found Steam")
+            dota_path = find_dota_in_steam_root(steam_path)
+            if dota_path:
+                return dota_path
+        return search_all_drives()
+
+    roots = find_steam_roots_unix()
+    for steam_path in roots:
+        print_status(f"Checking Steam at {steam_path}")
+        dota_path = find_dota_in_steam_root(steam_path)
+        if dota_path:
+            return dota_path
+    return None
 
 def download_compiler(dota_path):
     print_status("Downloading compiler addon[white]...[/white]")
@@ -235,13 +295,82 @@ def download_compiler(dota_path):
         print_status(f"Failed to download addon: {e}", "error")
         return False
 
+def extract_workshop_tools(dota_path):
+    compiler_check = os.path.join(dota_path, "game", "bin", "win64", "resourcecompiler.exe")
+    if not os.path.exists(compiler_check):
+        print_status(
+            "resourcecompiler.exe not found in the current Dota 2 install.",
+            "error",
+        )
+        print_status(
+            "In Steam: right-click Dota 2 -> Properties -> Compatibility -> "
+            "enable Force use of Proton Experimental, then restart Steam.",
+            "info",
+        )
+        return False
+
+    print_status(f"Copying Workshop Tools files to {RESCOMP_OVERRIDE_DIR}...")
+    ok = True
+    for rel in TOOLS_SUBPATHS:
+        src = os.path.join(dota_path, rel)
+        dst = os.path.join(str(RESCOMP_OVERRIDE_DIR), rel)
+
+        if not os.path.exists(src):
+            print_status(f"  Skipping (not found): {rel}", "warning")
+            continue
+
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        try:
+            if os.path.isdir(src):
+                shutil.copytree(src, dst, dirs_exist_ok=True)
+            else:
+                shutil.copy2(src, dst)
+        except Exception as e:
+            print_status(f"  Failed to copy {rel}: {e}", "error")
+            ok = False
+
+    if ok:
+        print_status(
+            "Done. Dota 2 can now be switched back to Steam Runtime - "
+            "compilation will keep using the copied files.",
+            "success",
+        )
+    return ok
+
 def initialize_paths():
     global DOTA_CONTENT, DOTA_GAME, COMPILER
-    
-    dota_path = find_dota_path()
-    if not dota_path:
-        print_status("Could not find Dota 2 installation", "error")
+
+    if not IS_WINDOWS and not shutil.which("wine"):
+        print_status("Wine not found in PATH, install it", "error")
         return False
+
+    if RESCOMP_OVERRIDE_DIR.exists():
+        dota_path = str(RESCOMP_OVERRIDE_DIR)
+        print_status(f"Using extracted resourcecompiler dir: {dota_path}", "info")
+        if not validate_dota_path(dota_path, verbose=True):
+            print_status(
+                "resourcecompiler dir exists, but game/bin/win64/resourcecompiler.exe or game/dota is missing inside it",
+                "error",
+            )
+            return False
+    else:
+        dota_path = find_dota_path()
+        if not dota_path:
+            print_status("Could not find Dota 2 installation", "error")
+            if not IS_WINDOWS:
+                print_status(
+                    f"You can manually extract Workshop Tools (content/ and game/ folders) into: {RESCOMP_OVERRIDE_DIR}",
+                    "info",
+                )
+            return False
+
+        if not IS_WINDOWS:
+            print_status(
+                "Workshop Tools mount found - extracting a portable copy...",
+                "info",
+            )
+            if extract_workshop_tools(dota_path):
+                dota_path = str(RESCOMP_OVERRIDE_DIR)
 
     DOTA_CONTENT = os.path.join(dota_path, "content", "dota_addons", "d2pfx_compiler")
     DOTA_GAME = os.path.join(dota_path, "game", "dota_addons", "d2pfx_compiler")
@@ -271,19 +400,38 @@ def update_xml(png_name):
     with open(xml_path, 'w', encoding='utf-8') as f:
         f.write(xml_content)
 
+def to_compiler_path(path):
+    path = str(path)
+    if IS_WINDOWS:
+        return path
+    return os.path.abspath(path)
+
+def build_compiler_cmd(*args):
+    prefix = [] if IS_WINDOWS else ["wine"]
+    return prefix + [str(COMPILER)] + list(args)
+
+def run_compiler(cmd):
+    env = os.environ.copy()
+    if not IS_WINDOWS:
+        env.setdefault("WINEDEBUG", "-all")
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=60, env=env)
+
 def compile_direct(file_path):
-    cmd = f'"{COMPILER}" -f "{file_path}"'
+    cmd = build_compiler_cmd("-f", to_compiler_path(file_path))
     try:
-        result = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=60)
+        result = run_compiler(cmd)
         output = (result.stdout or "") + (result.stderr or "")
         return result.returncode == 0, output
     except Exception as e:
         return False, str(e)
 
 def compile_with_xml(content_dir):
-    cmd = f'"{COMPILER}" -r "{content_dir}\\*.*"'
+    win_content_dir = to_compiler_path(content_dir)
+    sep = "\\" if IS_WINDOWS else "/"
+    pattern = f"{win_content_dir}{sep}*.*"
+    cmd = build_compiler_cmd("-r", pattern)
     try:
-        result = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=60)
+        result = run_compiler(cmd)
         output = (result.stdout or "") + (result.stderr or "")
         return result.returncode == 0, output
     except Exception as e:
@@ -381,6 +529,16 @@ def process_file(file_path):
 
 def main():
     print_ascii_art()
+
+    if not IS_WINDOWS and len(sys.argv) > 1 and sys.argv[1] == "--extract-workshop-tools":
+        dota_path = find_dota_path()
+        if not dota_path:
+            print_status("Could not find Dota 2 installation", "error")
+            input("\nPress Enter to exit...")
+            return
+        extract_workshop_tools(dota_path)
+        input("\nPress Enter to exit...")
+        return
 
     if not initialize_paths():
         input("\nPress Enter to exit...")
