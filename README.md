@@ -20,6 +20,7 @@ The script automatically detects source files and compiles them into compiled fo
 | Source Format | Compiled Extension |
 | --- | --- |
 | `.png` | `.vtex_c` |
+| `.svg` | `.vsvg_c` |
 | `.mp3`/`.wav` | `.vsnd_c` |
 | `.vpcf` | `.vpcf_c` |
 | `.xml` | `.vxml_c` |
