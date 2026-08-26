@@ -62,6 +62,13 @@ FILE_CONFIGS = {
         'needs_xml': True,
         'compile_method': 'xml'
     },
+    'svg': {
+        'content_subdir': 'panorama/images',
+        'game_subdir': 'panorama/images',
+        'output_ext': '.vsvg_c',
+        'needs_xml': False,
+        'compile_method': 'direct'
+    },
     'css': {
         'content_subdir': 'panorama/styles',
         'game_subdir': 'panorama/styles',
@@ -600,9 +607,9 @@ def main():
     if not all_files:
         print_status("No supported files found", "warning")
         if HAS_RICH:
-            console.print("\n[dim]Supported formats:[/dim] png, css, js, xml, vpcf, mp3, wav, js, vsndevts")
+            console.print("\n[dim]Supported formats:[/dim] png, svg, css, js, xml, vpcf, mp3, wav, js, vsndevts")
         else:
-            print("\nSupported formats: png, css, js, xml, vpcf, mp3, wav, js, vsndevts")
+            print("\nSupported formats: png, svg, css, js, xml, vpcf, mp3, wav, js, vsndevts")
         input("\nPress Enter to exit...")
         return
 
