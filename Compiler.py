@@ -4,121 +4,162 @@ import shutil
 import subprocess
 import time
 import platform
-import string
 import zipfile
 import ssl
+import tempfile
+import argparse
 import urllib.request
-import re
+from dataclasses import dataclass
 from pathlib import Path
+from xml.sax.saxutils import quoteattr
 
 IS_WINDOWS = platform.system() == "Windows"
-IS_LINUX = platform.system() == "Linux"
 IS_MAC = platform.system() == "Darwin"
-
-if IS_WINDOWS:
-    import winreg
 
 try:
     from rich.console import Console
-    from rich.progress import Progress, SpinnerColumn, TextColumn
     from rich.panel import Panel
+    from rich.progress import (
+        Progress,
+        SpinnerColumn,
+        TextColumn,
+        BarColumn,
+        MofNCompleteColumn,
+        TimeElapsedColumn,
+    )
     from rich.table import Table
     from rich.text import Text
-    from rich import box
+
     HAS_RICH = True
     console = Console()
 except ImportError:
     HAS_RICH = False
 
-if getattr(sys, 'frozen', False):
+if getattr(sys, "frozen", False):
     SCRIPT_DIR = Path(sys.executable).parent
 else:
-    SCRIPT_DIR = Path(__file__).parent
+    SCRIPT_DIR = Path(__file__).resolve().parent
 
-OUTPUT_DIR = SCRIPT_DIR
+APP_NAME = "d2pfx_compiler"
+ADDON_NAME = "dota2pornfx"
 
-RESCOMP_OVERRIDE_DIR = SCRIPT_DIR / "bin" / "resourcecompiler"
 
-TOOLS_SUBPATHS = [
-    os.path.join("game", "bin"),
-    os.path.join("game", "core"),
-    os.path.join("game", "dota", "bin"),
-    os.path.join("game", "dota", "tools"),
-    os.path.join("game", "dota", "gameinfo.gi"),
-]
+def get_data_dir():
+    override = os.environ.get("D2PFX_HOME")
+    if override:
+        return Path(override)
+    if IS_WINDOWS:
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    elif IS_MAC:
+        base = str(Path.home() / "Library" / "Application Support")
+    else:
+        base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    return Path(base) / APP_NAME
+
+
+DATA_DIR = get_data_dir()
+TOOLS_DIR = DATA_DIR / "resourcecompiler"
+
+RELEASE_URL = "https://github.com/Dota-Modding-Community/workshoptools/releases/latest/download/resourcecompiler.zip"
+LOCAL_ZIP = SCRIPT_DIR / "resourcecompiler.zip"
 
 DOTA_CONTENT = None
 DOTA_GAME = None
 COMPILER = None
 
-COMPILER_URL = "https://raw.githubusercontent.com/h6rd/Compiler/refs/heads/main/d2pfx_compiler.zip"
-LOCAL_COMPILER_ZIP = SCRIPT_DIR / "d2pfx_compiler.zip"
-
 FILE_CONFIGS = {
-    'png': {
-        'content_subdir': 'panorama/images',
-        'game_subdir': 'panorama/images',
-        'output_ext': '.vtex_c',
-        'needs_xml': True,
-        'compile_method': 'xml'
+    "png": {
+        "content_subdir": "panorama/images",
+        "game_subdir": "panorama/images",
+        "output_ext": ".vtex_c",
+        "needs_xml": True,
+        "compile_method": "xml",
     },
-    'svg': {
-        'content_subdir': 'panorama/images',
-        'game_subdir': 'panorama/images',
-        'output_ext': '.vsvg_c',
-        'needs_xml': False,
-        'compile_method': 'direct'
+    "svg": {
+        "content_subdir": "panorama/images",
+        "game_subdir": "panorama/images",
+        "output_ext": ".vsvg_c",
+        "needs_xml": False,
+        "compile_method": "direct",
     },
-    'css': {
-        'content_subdir': 'panorama/styles',
-        'game_subdir': 'panorama/styles',
-        'output_ext': '.vcss_c',
-        'needs_xml': False,
-        'compile_method': 'direct'
+    "css": {
+        "content_subdir": "panorama/styles",
+        "game_subdir": "panorama/styles",
+        "output_ext": ".vcss_c",
+        "needs_xml": False,
+        "compile_method": "direct",
     },
-    'js': {
-        'content_subdir': 'panorama/scripts',
-        'game_subdir': 'panorama/scripts',
-        'output_ext': '.vjs_c',
-        'needs_xml': False,
-        'compile_method': 'direct'
+    "js": {
+        "content_subdir": "panorama/scripts",
+        "game_subdir": "panorama/scripts",
+        "output_ext": ".vjs_c",
+        "needs_xml": False,
+        "compile_method": "direct",
     },
-    'xml': {
-        'content_subdir': 'panorama/layout',
-        'game_subdir': 'panorama/layout',
-        'output_ext': '.vxml_c',
-        'needs_xml': False,
-        'compile_method': 'direct'
+    "xml": {
+        "content_subdir": "panorama/layout",
+        "game_subdir": "panorama/layout",
+        "output_ext": ".vxml_c",
+        "needs_xml": False,
+        "compile_method": "direct",
     },
-    'vpcf': {
-        'content_subdir': 'particles',
-        'game_subdir': 'particles',
-        'output_ext': '.vpcf_c',
-        'needs_xml': False,
-        'compile_method': 'direct'
+    "vpcf": {
+        "content_subdir": "particles",
+        "game_subdir": "particles",
+        "output_ext": ".vpcf_c",
+        "needs_xml": False,
+        "compile_method": "direct",
     },
-    'mp3': {
-        'content_subdir': 'sounds',
-        'game_subdir': 'sounds',
-        'output_ext': '.vsnd_c',
-        'needs_xml': False,
-        'compile_method': 'direct'
+    "mp3": {
+        "content_subdir": "sounds",
+        "game_subdir": "sounds",
+        "output_ext": ".vsnd_c",
+        "needs_xml": False,
+        "compile_method": "direct",
     },
-    'wav': {
-        'content_subdir': 'sounds',
-        'game_subdir': 'sounds',
-        'output_ext': '.vsnd_c',
-        'needs_xml': False,
-        'compile_method': 'direct'
+    "wav": {
+        "content_subdir": "sounds",
+        "game_subdir": "sounds",
+        "output_ext": ".vsnd_c",
+        "needs_xml": False,
+        "compile_method": "direct",
     },
-    'vsndevts': {
-        'content_subdir': 'soundevents/voscripts',
-        'game_subdir': 'soundevents/voscripts',
-        'output_ext': '.vsndevts_c',
-        'needs_xml': False,
-        'compile_method': 'direct'
-    }
+    "vsndevts": {
+        "content_subdir": "soundevents/voscripts",
+        "game_subdir": "soundevents/voscripts",
+        "output_ext": ".vsndevts_c",
+        "needs_xml": False,
+        "compile_method": "direct",
+    },
 }
+
+WORK_SUBDIRS = sorted({c["content_subdir"] for c in FILE_CONFIGS.values()})
+
+
+@dataclass
+class Job:
+    src: Path
+    dest_dir: Path
+    ext: str
+    config: dict
+    done: bool = False
+    error: str = ""
+    log: str = ""
+
+    @property
+    def name(self):
+        return self.src.name
+
+    @property
+    def compiled_name(self):
+        if self.ext == "png":
+            return f"{self.src.stem}_png.vtex_c"
+        return f"{self.src.stem}{self.config['output_ext']}"
+
+    @property
+    def final_name(self):
+        return f"{self.src.stem}{self.config['output_ext']}"
+
 
 def print_ascii_art():
     if HAS_RICH:
@@ -133,8 +174,8 @@ def print_ascii_art():
             r"██║     ██║   ██║██║╚██╔╝██║██╔═══╝ ██║██║     ██╔══╝  ██╔══██╗",
             r"╚██████╗╚██████╔╝██║ ╚═╝ ██║██║     ██║███████╗███████╗██║  ██║",
             r" ╚═════╝ ╚═════╝ ╚═╝     ╚═╝╚═╝     ╚═╝╚══════╝╚══════╝╚═╝  ╚═╝",
-            "by @dota2pornfx"
-        ]                                                    
+            "by @dota2pornfx",
+        ]
 
         console.print()
         for line in lines[:-1]:
@@ -142,26 +183,47 @@ def print_ascii_art():
         console.print(Text(lines[-1].center(width), style=WHITE))
         console.print()
     else:
-        print("VPKTool")
+        print("Compiler")
         print("by @dota2pornfx")
+
 
 def print_status(message, status="info"):
     if HAS_RICH:
-        if status == "success":
-            console.print(f"[green]✓[/green] {message}")
-        elif status == "error":
-            console.print(f"[red]✗[/red] {message}")
-        elif status == "warning":
-            console.print(f"[yellow]![/yellow] {message}")
-        else:
-            console.print(f"[cyan]→[/cyan] {message}")
+        marks = {
+            "success": ("✓", "green"),
+            "error": ("✗", "red"),
+            "warning": ("!", "yellow"),
+        }
+        mark, style = marks.get(status, ("→", "cyan"))
+        console.print(Text.assemble((mark, style), " ", str(message)))
     else:
-        prefix = {"success": "[OK]", "error": "[ERR]", "warning": "[WARN]", "info": "→"}.get(status, "→")
+        prefix = {
+            "success": "[OK]",
+            "error": "[ERR]",
+            "warning": "[WARN]",
+            "info": "→",
+        }.get(status, "→")
         print(f"{prefix} {message}")
+
+
+def print_compiler_output(output, title="resourcecompiler.exe output"):
+    if not output or not output.strip():
+        return
+    text = output.strip()
+    if len(text) > 2500:
+        text = "...\n" + text[-2500:]
+    if HAS_RICH:
+        console.print(Panel(Text(text), title=title, border_style="red", expand=False))
+    else:
+        print(f"--- {title} ---")
+        print(text)
+        print("------------------------------------")
+
 
 def get_ssl_context():
     try:
         import certifi
+
         return ssl.create_default_context(cafile=certifi.where())
     except ImportError:
         pass
@@ -180,281 +242,133 @@ def get_ssl_context():
 
     return ssl.create_default_context()
 
+
 def download_url_to_file(url, dest_path, timeout=30):
     ctx = get_ssl_context()
-    with urllib.request.urlopen(url, context=ctx, timeout=timeout) as response, open(dest_path, "wb") as out_file:
-        shutil.copyfileobj(response, out_file)
+    with (
+        urllib.request.urlopen(url, context=ctx, timeout=timeout) as response,
+        open(dest_path, "wb") as out_file,
+    ):
+        total = int(response.headers.get("Content-Length") or 0)
+        done = 0
+        last_pct = -1
+        while True:
+            chunk = response.read(1 << 20)
+            if not chunk:
+                break
+            out_file.write(chunk)
+            done += len(chunk)
+            if total:
+                pct = done * 100 // total
+                if pct != last_pct:
+                    last_pct = pct
+                    print(
+                        f"\r  {done / 1e6:.0f}/{total / 1e6:.0f} MB ({pct}%)",
+                        end="",
+                        flush=True,
+                    )
+        if total:
+            print()
 
-def find_steam_path_windows():
+
+def silent_remove(path):
     try:
-        key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Valve\Steam")
-        steam_path = winreg.QueryValueEx(key, "InstallPath")[0]
-        winreg.CloseKey(key)
-        return steam_path
-    except:
-        try:
-            key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Valve\Steam")
-            steam_path = winreg.QueryValueEx(key, "InstallPath")[0]
-            winreg.CloseKey(key)
-            return steam_path
-        except:
-            return None
+        os.remove(path)
+    except Exception:
+        pass
 
-def find_steam_roots_unix():
-    home = os.path.expanduser("~")
-    if IS_MAC:
-        candidates = [os.path.join(home, "Library", "Application Support", "Steam")]
-    else:
-        candidates = [
-            os.path.join(home, ".local", "share", "Steam"),
-            os.path.join(home, ".steam", "steam"),
-            os.path.join(home, ".steam", "root"),
-            os.path.join(home, ".var", "app", "com.valvesoftware.Steam", "data", "Steam"),
-        ]
-    return [c for c in candidates if os.path.exists(c)]
 
-def find_steam_path():
-    if IS_WINDOWS:
-        return find_steam_path_windows()
-    roots = find_steam_roots_unix()
-    return roots[0] if roots else None
+def tools_ready(path=None):
+    path = Path(path) if path else TOOLS_DIR
+    return (path / "game" / "bin" / "win64" / "resourcecompiler.exe").exists() and (
+        path / "game" / "dota"
+    ).is_dir()
 
-def validate_dota_path(path, verbose=False):
-    if not os.path.exists(path):
-        if verbose:
-            print_status(f"  Path does not exist: {path}", "warning")
-        return False
 
-    compiler_path = os.path.join(path, "game", "bin", "win64", "resourcecompiler.exe")
-    game_folder = os.path.join(path, "game", "dota")
-
-    compiler_exists = os.path.exists(compiler_path)
-    game_folder_exists = os.path.exists(game_folder)
-
-    if verbose:
-        if not compiler_exists:
-            print_status(f"  Found {path}, but resourcecompiler.exe is missing ({compiler_path})", "warning")
-            print_status("  Looks like \"Dota 2 Workshop Tools\" isn't installed in Steam (Steam -> Dota 2 -> DLC -> Workshop Tools)", "warning")
-        if not game_folder_exists:
-            print_status(f"  Missing folder: {game_folder}", "warning")
-
-    return compiler_exists and game_folder_exists
-
-def get_steam_library_paths(steam_path):
-    paths = [os.path.join(steam_path, "steamapps", "common", "dota 2 beta")]
-    
-    library_file = os.path.join(steam_path, "steamapps", "libraryfolders.vdf")
-    if os.path.exists(library_file):
-        try:
-            with open(library_file, 'r', encoding='utf-8') as f:
-                content = f.read()
-
-            lib_paths = re.findall(r'"path"\s+"([^"]+)"', content)
-            for lib_path in lib_paths:
-                lib_path = lib_path.replace("\\\\", "\\")
-                paths.append(os.path.join(lib_path, "steamapps", "common", "dota 2 beta"))
-        except Exception as e:
-            print_status(f"Error parsing library folders: {e}", "error")
-            
-    return paths
-
-def find_dota_path():
-    possible_paths = []
-    drive_fallback_paths = set()
-
-    if IS_WINDOWS:
-        steam_path = find_steam_path()
-        if steam_path:
-            print_status("Found Steam")
-            possible_paths.extend(get_steam_library_paths(steam_path))
-
-        available_drives = [f"{letter}:\\" for letter in string.ascii_uppercase if os.path.exists(f"{letter}:\\")]
-        common_paths = [
-            "SteamLibrary\\steamapps\\common\\dota 2 beta",
-            "Steam\\steamapps\\common\\dota 2 beta",
-            "Program Files (x86)\\Steam\\steamapps\\common\\dota 2 beta",
-            "Program Files\\Steam\\steamapps\\common\\dota 2 beta",
-        ]
-        for drive in available_drives:
-            for cp in common_paths:
-                full_path = os.path.join(drive, cp)
-                possible_paths.append(full_path)
-                drive_fallback_paths.add(os.path.normpath(full_path))
-    else:
-        roots = find_steam_roots_unix()
-        for steam_path in roots:
-            print_status(f"Checking Steam at {steam_path}")
-            possible_paths.extend(get_steam_library_paths(steam_path))
-
-    unique_paths = []
-    for p in possible_paths:
-        norm_p = os.path.normpath(p)
-        if norm_p not in unique_paths:
-            unique_paths.append(norm_p)
-
-    invalid_existing_paths = []
-    for path in unique_paths:
-        if os.path.exists(path):
-            if validate_dota_path(path, verbose=False):
-                if path in drive_fallback_paths:
-                    print_status(f"Found Dota 2 at {path}", "success")
-                return path
-            else:
-                invalid_existing_paths.append(path)
-
-    for path in invalid_existing_paths:
-        validate_dota_path(path, verbose=True)
-
-    return None
-
-def download_compiler(dota_path):
-    print_status("Downloading compiler addon[white]...[/white]")
-
-    content_addons = os.path.join(dota_path, "content", "dota_addons")
-    game_addons = os.path.join(dota_path, "game", "dota_addons")
-
-    os.makedirs(content_addons, exist_ok=True)
-    os.makedirs(game_addons, exist_ok=True)
-
-    downloaded_zip_path = os.path.join(SCRIPT_DIR, "d2pfx_compiler_download.tmp.zip")
-    zip_path = None
-    is_temp_download = False
-
+def shrink_on_disk(path):
+    if not IS_WINDOWS:
+        return
     try:
-        download_url_to_file(COMPILER_URL, downloaded_zip_path)
-        zip_path = downloaded_zip_path
-        is_temp_download = True
+        subprocess.run(
+            ["compact", "/C", "/S", "/A", "/I", "/Q", "/EXE:LZX", "*"],
+            cwd=str(path),
+            capture_output=True,
+            timeout=900,
+        )
+    except Exception:
+        pass
+
+
+def install_tools():
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    fd, tmp_zip = tempfile.mkstemp(suffix=".zip", prefix="d2pfx_")
+    os.close(fd)
+
+    print_status(
+        "Downloading resourcecompiler (Dota-Modding-Community/workshoptools)..."
+    )
+    try:
+        download_url_to_file(RELEASE_URL, tmp_zip)
+        zip_path = tmp_zip
     except Exception as e:
-        if os.path.exists(LOCAL_COMPILER_ZIP):
-            print_status(f"Download failed ({e}), using local fallback: {LOCAL_COMPILER_ZIP.name}", "warning")
-            zip_path = str(LOCAL_COMPILER_ZIP)
+        print()
+        if LOCAL_ZIP.exists():
+            print_status(
+                f"Download failed ({e}), using local {LOCAL_ZIP.name}", "warning"
+            )
+            zip_path = str(LOCAL_ZIP)
         else:
-            print_status(f"Failed to download addon: {e}", "error")
-            print_status(f"Place {LOCAL_COMPILER_ZIP.name} next to the script to work offline.", "info")
+            print_status(f"Download failed: {e}", "error")
+            print_status(
+                f"Put {LOCAL_ZIP.name} next to the script to work offline.", "info"
+            )
+            silent_remove(tmp_zip)
             return False
 
+    staging = DATA_DIR / "_install_tmp"
     try:
-        with zipfile.ZipFile(zip_path, 'r') as zip_ref:
-            zip_ref.extractall(content_addons)
-
-        game_img_compiler = os.path.join(game_addons, "d2pfx_compiler")
-        os.makedirs(os.path.join(game_img_compiler, "panorama", "images"), exist_ok=True)
-        print_status("Addon installed successfully", "success")
+        shutil.rmtree(staging, ignore_errors=True)
+        print_status("Extracting...")
+        with zipfile.ZipFile(zip_path) as zf:
+            zf.extractall(staging)
+        new_dir = staging / "resourcecompiler"
+        if not tools_ready(new_dir):
+            raise RuntimeError("archive has no game/bin/win64/resourcecompiler.exe")
+        shutil.rmtree(TOOLS_DIR, ignore_errors=True)
+        os.replace(new_dir, TOOLS_DIR)
     except Exception as e:
-        print_status(f"Failed to extract addon archive: {e}", "error")
+        print_status(f"Install failed: {e}", "error")
         return False
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+        silent_remove(tmp_zip)
 
-    if is_temp_download:
-        try:
-            os.remove(zip_path)
-        except:
-            pass
+    shrink_on_disk(TOOLS_DIR)
+    print_status(f"Installed to {TOOLS_DIR}", "success")
     return True
 
-def extract_workshop_tools(dota_path):
-    compiler_check = os.path.join(dota_path, "game", "bin", "win64", "resourcecompiler.exe")
-    if not os.path.exists(compiler_check):
-        print_status(
-            "resourcecompiler.exe not found in the current Dota 2 install.",
-            "error",
-        )
-        print_status(
-            "In Steam: right-click Dota 2 -> Properties -> Compatibility -> "
-            "enable Force use of Proton Experimental, then restart Steam.",
-            "info",
-        )
-        return False
 
-    print_status(f"Copying Workshop Tools files to {RESCOMP_OVERRIDE_DIR}...")
-    ok = True
-    for rel in TOOLS_SUBPATHS:
-        src = os.path.join(dota_path, rel)
-        dst = os.path.join(str(RESCOMP_OVERRIDE_DIR), rel)
-
-        if not os.path.exists(src):
-            print_status(f"  Skipping (not found): {rel}", "warning")
-            continue
-
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
-        try:
-            if os.path.isdir(src):
-                shutil.copytree(src, dst, dirs_exist_ok=True)
-            else:
-                shutil.copy2(src, dst)
-        except Exception as e:
-            print_status(f"  Failed to copy {rel}: {e}", "error")
-            ok = False
-
-    if ok:
-        print_status(
-            "Done. Dota 2 can now be switched back to Steam Runtime - "
-            "compilation will keep using the copied files.",
-            "success",
-        )
-    return ok
-
-def initialize_paths():
+def initialize_paths(force_update=False):
     global DOTA_CONTENT, DOTA_GAME, COMPILER
 
     if not IS_WINDOWS and not shutil.which("wine"):
         print_status("Wine not found in PATH, install it", "error")
         return False
 
-    if RESCOMP_OVERRIDE_DIR.exists():
-        dota_path = str(RESCOMP_OVERRIDE_DIR)
-        print_status(f"Using extracted resourcecompiler dir: {dota_path}", "info")
-        if not validate_dota_path(dota_path, verbose=True):
-            print_status(
-                "resourcecompiler dir exists, but game/bin/win64/resourcecompiler.exe or game/dota is missing inside it",
-                "error",
-            )
-            return False
-    else:
-        dota_path = find_dota_path()
-        if not dota_path:
-            print_status("Could not find Dota 2 installation", "error")
-            if not IS_WINDOWS:
-                print_status(
-                    f"You can manually extract Workshop Tools (content/ and game/ folders) into: {RESCOMP_OVERRIDE_DIR}",
-                    "info",
-                )
+    if force_update or not tools_ready():
+        if not install_tools():
             return False
 
-        if not IS_WINDOWS:
-            print_status(
-                "Workshop Tools mount found - extracting a portable copy...",
-                "info",
-            )
-            if extract_workshop_tools(dota_path):
-                dota_path = str(RESCOMP_OVERRIDE_DIR)
+    DOTA_CONTENT = str(TOOLS_DIR / "content" / "dota_addons" / ADDON_NAME)
+    DOTA_GAME = str(TOOLS_DIR / "game" / "dota_addons" / ADDON_NAME)
+    COMPILER = str(TOOLS_DIR / "game" / "bin" / "win64" / "resourcecompiler.exe")
 
-    DOTA_CONTENT = os.path.join(dota_path, "content", "dota_addons", "d2pfx_compiler")
-    DOTA_GAME = os.path.join(dota_path, "game", "dota_addons", "d2pfx_compiler")
-    COMPILER = os.path.join(dota_path, "game", "bin", "win64", "resourcecompiler.exe")
+    for sub in WORK_SUBDIRS:
+        os.makedirs(os.path.join(DOTA_CONTENT, sub), exist_ok=True)
+        os.makedirs(os.path.join(DOTA_GAME, sub), exist_ok=True)
 
-    if not os.path.exists(COMPILER):
-        print_status("Compiler not found", "error")
-        return False
-
-    if not os.path.exists(DOTA_CONTENT) and not download_compiler(dota_path):
-        return False
-
-    for config in FILE_CONFIGS.values():
-        os.makedirs(os.path.join(DOTA_CONTENT, config['content_subdir']), exist_ok=True)
-        os.makedirs(os.path.join(DOTA_GAME, config['game_subdir']), exist_ok=True)
-    
-    print_status("Initialization complete", "success")
     return True
 
-def update_xml(png_name):
-    xml_path = os.path.join(DOTA_CONTENT, "panorama", "images", "111.xml")
-    xml_content = f"""<root> 
-<Panel class="AddonLoadingRoot"> 
-<Image id="gamemode" class="SeqImg" src="file://{{images}}/{png_name}" />
-</Panel>
-</root>"""
-    with open(xml_path, 'w', encoding='utf-8') as f:
-        f.write(xml_content)
 
 def to_compiler_path(path):
     path = str(path)
@@ -462,195 +376,399 @@ def to_compiler_path(path):
         return path
     return os.path.abspath(path)
 
+
 def build_compiler_cmd(*args):
     prefix = [] if IS_WINDOWS else ["wine"]
     return prefix + [str(COMPILER)] + list(args)
 
-def run_compiler(cmd):
+
+def run_compiler(cmd, timeout):
     env = os.environ.copy()
     if not IS_WINDOWS:
         env.setdefault("WINEDEBUG", "-all")
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=60, env=env)
+    return subprocess.run(
+        cmd, capture_output=True, text=True, errors="replace", timeout=timeout, env=env
+    )
+
+
+def compile_cmd(args, timeout):
+    try:
+        result = run_compiler(build_compiler_cmd(*args), timeout)
+        return result.returncode == 0, (result.stdout or "") + (result.stderr or "")
+    except Exception as e:
+        return False, str(e)
+
 
 def compile_direct(file_path):
-    cmd = build_compiler_cmd("-f", to_compiler_path(file_path))
-    try:
-        result = run_compiler(cmd)
-        output = (result.stdout or "") + (result.stderr or "")
-        return result.returncode == 0, output
-    except Exception as e:
-        return False, str(e)
+    return compile_cmd(["-f", to_compiler_path(file_path)], 120)
 
-def compile_with_xml(content_dir):
-    win_content_dir = to_compiler_path(content_dir)
+
+def compile_dir(content_dir, count):
     sep = "\\" if IS_WINDOWS else "/"
-    pattern = f"{win_content_dir}{sep}*.*"
-    cmd = build_compiler_cmd("-r", pattern)
+    pattern = f"{to_compiler_path(content_dir)}{sep}*.*"
+    return compile_cmd(["-r", pattern], min(1800, 120 + 10 * count))
+
+
+def write_png_xml(names):
+    xml_path = os.path.join(DOTA_CONTENT, "panorama", "images", "111.xml")
+    images = []
+    for i, name in enumerate(names):
+        src = quoteattr("file://{images}/" + name)
+        images.append(f'<Image id="img{i}" class="SeqImg" src={src} />')
+    body = "\n".join(images)
+    xml_content = f'<root>\n<Panel class="AddonLoadingRoot">\n{body}\n</Panel>\n</root>'
+    with open(xml_path, "w", encoding="utf-8") as f:
+        f.write(xml_content)
+
+
+def wipe_dir(path):
+    shutil.rmtree(path, ignore_errors=True)
+    os.makedirs(path, exist_ok=True)
+
+
+def clean_workdirs():
+    for sub in WORK_SUBDIRS:
+        wipe_dir(os.path.join(DOTA_CONTENT, sub))
+        wipe_dir(os.path.join(DOTA_GAME, sub))
+
+
+def job_content_path(job):
+    return Path(DOTA_CONTENT) / job.config["content_subdir"] / job.name
+
+
+def job_game_path(job):
+    return Path(DOTA_GAME) / job.config["game_subdir"] / job.compiled_name
+
+
+def stage_job(job):
+    dst = job_content_path(job)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(job.src, dst)
+
+
+def wait_for_outputs(jobs, timeout=2.0):
+    deadline = time.time() + timeout
+    while True:
+        missing = [j for j in jobs if not job_game_path(j).exists()]
+        if not missing or time.time() >= deadline:
+            return
+        time.sleep(0.25)
+
+
+def deliver(job, delete_source):
+    src = job_game_path(job)
+    dst = job.dest_dir / job.final_name
     try:
-        result = run_compiler(cmd)
-        output = (result.stdout or "") + (result.stderr or "")
-        return result.returncode == 0, output
+        job.dest_dir.mkdir(parents=True, exist_ok=True)
+        if dst.exists():
+            dst.unlink()
+        shutil.move(str(src), str(dst))
     except Exception as e:
-        return False, str(e)
-
-def print_compiler_output(output):
-    if not output or not output.strip():
-        return
-    if HAS_RICH:
-        console.print(Panel(output.strip(), title="resourcecompiler.exe output", border_style="red", expand=False))
-    else:
-        print("--- resourcecompiler.exe output ---")
-        print(output.strip())
-        print("------------------------------------")
-
-def process_file(file_path):
-    ext = file_path.suffix[1:].lower()
-    if ext not in FILE_CONFIGS:
+        job.error = f"move: {e}"
         return False
-    
-    config = FILE_CONFIGS[ext]
-    file_name = file_path.name
-    file_stem = file_path.stem
-    
-    if HAS_RICH:
-        console.print(f"Processing [#B486FF]{file_name}[/#B486FF][white]...[/white]", end=" ")
-    else:
-        print(f"Processing {file_name}...", end=" ")
-
-    content_dir = os.path.join(DOTA_CONTENT, config['content_subdir'])
-    game_dir = os.path.join(DOTA_GAME, config['game_subdir'])
-    
-    dest_file = os.path.join(content_dir, file_name)
-    try:
-        shutil.copy2(file_path, dest_file)
-    except Exception as e:
-        console.print("[red]Failed (copy)[/red]") if HAS_RICH else print("Failed (copy)")
-        print_compiler_output(str(e))
-        return False
-
-    if config['compile_method'] == 'xml':
-        update_xml(file_name)
-        ok, compile_output = compile_with_xml(content_dir)
-    else:
-        ok, compile_output = compile_direct(dest_file)
-
-    if not ok:
-        console.print("[red]Failed (compile)[/red]") if HAS_RICH else print("Failed (compile)")
-        print_compiler_output(compile_output)
-        return False
-
-    time.sleep(1)
-
-    if ext == 'png':
-        compiled_file = os.path.join(game_dir, f"{file_stem}_png.vtex_c")
-        final_name = f"{file_stem}.vtex_c"
-    else:
-        compiled_file = os.path.join(game_dir, f"{file_stem}{config['output_ext']}")
-        final_name = f"{file_stem}{config['output_ext']}"
-    
-    if not os.path.exists(compiled_file):
-        console.print("[red]Failed (output not found)[/red]") if HAS_RICH else print("Failed (output not found)")
-        print_compiler_output(compile_output)
-        if not (compile_output and compile_output.strip()):
-            if HAS_RICH:
-                console.print(f"[dim]Expected file: {compiled_file}[/dim]")
-            else:
-                print(f"Expected file: {compiled_file}")
-        return False
-        
-    final_output = OUTPUT_DIR / final_name
-    
-    try:
-        if ext == 'png':
-            final_game = os.path.join(game_dir, final_name)
-            if os.path.exists(final_game):
-                os.remove(final_game)
-            os.rename(compiled_file, final_game)
-            shutil.move(final_game, final_output)
-        else:
-            shutil.move(compiled_file, final_output)
-    except Exception as e:
-        console.print("[red]Failed (move)[/red]") if HAS_RICH else print("Failed (move)")
-        print_compiler_output(str(e))
-        return False
-
-    try:
-        os.remove(dest_file)
-        os.remove(file_path)
-    except:
-        pass
-    
-    console.print("[green]✓[/green]") if HAS_RICH else print("Done")
+    job.done = True
+    job.error = ""
+    if delete_source:
+        try:
+            job.src.unlink()
+        except Exception:
+            pass
     return True
 
-def main():
-    print_ascii_art()
 
-    if not IS_WINDOWS and len(sys.argv) > 1 and sys.argv[1] == "--extract-workshop-tools":
-        dota_path = find_dota_path()
-        if not dota_path:
-            print_status("Could not find Dota 2 installation", "error")
-            input("\nPress Enter to exit...")
-            return
-        extract_workshop_tools(dota_path)
-        input("\nPress Enter to exit...")
+def retry_single(job, delete_source):
+    sub = job.config["content_subdir"]
+    wipe_dir(os.path.join(DOTA_CONTENT, sub))
+    wipe_dir(os.path.join(DOTA_GAME, sub))
+    try:
+        stage_job(job)
+    except Exception as e:
+        job.error = f"copy: {e}"
         return
 
-    if not initialize_paths():
-        input("\nPress Enter to exit...")
-        return
+    if job.ext == "png":
+        write_png_xml([job.name])
+        ok, out = compile_dir(os.path.join(DOTA_CONTENT, sub), 1)
+    else:
+        ok, out = compile_direct(job_content_path(job))
 
-    all_files = []
-    for ext in FILE_CONFIGS.keys():
-        all_files.extend(list(SCRIPT_DIR.glob(f"*.{ext}")))
-    
-    if not all_files:
-        print_status("No supported files found", "warning")
+    wait_for_outputs([job])
+    if job_game_path(job).exists():
+        deliver(job, delete_source)
+    else:
+        job.error = "output not found"
+        job.log = out
+
+
+def build_rounds(jobs):
+    rounds = []
+    remaining = list(jobs)
+    while remaining:
+        taken = []
+        deferred = []
+        in_keys = set()
+        out_keys = set()
+        for job in remaining:
+            in_key = (job.config["content_subdir"], job.name.lower())
+            out_key = (job.config["game_subdir"], job.compiled_name.lower())
+            if in_key in in_keys or out_key in out_keys:
+                deferred.append(job)
+            else:
+                in_keys.add(in_key)
+                out_keys.add(out_key)
+                taken.append(job)
+        rounds.append(taken)
+        remaining = deferred
+    return rounds
+
+
+class ProgressTracker:
+    def __init__(self, total):
+        self.total = total
+        self.done = 0
+        self.progress = None
+        self.task = None
+
+    def __enter__(self):
         if HAS_RICH:
-            console.print("\n[dim]Supported formats:[/dim] png, svg, css, js, xml, vpcf, mp3, wav, js, vsndevts")
+            self.progress = Progress(
+                SpinnerColumn(style="#B486FF"),
+                TextColumn("{task.description}"),
+                BarColumn(complete_style="#B486FF", finished_style="green"),
+                MofNCompleteColumn(),
+                TimeElapsedColumn(),
+                console=console,
+                transient=True,
+            )
+            self.progress.start()
+            self.task = self.progress.add_task("Starting".ljust(30), total=self.total)
+        return self
+
+    def __exit__(self, *exc):
+        if self.progress:
+            self.progress.stop()
         else:
-            print("\nSupported formats: png, svg, css, js, xml, vpcf, mp3, wav, js, vsndevts")
-        input("\nPress Enter to exit...")
-        return
+            print()
+
+    def note(self, text):
+        if self.progress:
+            self.progress.update(self.task, description=text[:30].ljust(30))
+
+    def tick(self):
+        self.done += 1
+        if self.progress:
+            self.progress.advance(self.task)
+        else:
+            print(f"\r[{self.done}/{self.total}]", end="", flush=True)
+
+
+def process_round(jobs, delete_source, tracker):
+    clean_workdirs()
+
+    staged = []
+    for job in jobs:
+        try:
+            stage_job(job)
+            staged.append(job)
+        except Exception as e:
+            job.error = f"copy: {e}"
+            tracker.tick()
+
+    groups = {}
+    for job in staged:
+        groups.setdefault(job.config["content_subdir"], []).append(job)
+
+    for sub, group in groups.items():
+        pngs = [j.name for j in group if j.ext == "png"]
+        if pngs:
+            write_png_xml(pngs)
+        tracker.note(f"Compiling {sub}")
+        ok, out = compile_dir(os.path.join(DOTA_CONTENT, sub), len(group))
+        wait_for_outputs(group)
+        for job in group:
+            if job_game_path(job).exists():
+                deliver(job, delete_source)
+                tracker.tick()
+            else:
+                job.error = "output not found"
+                job.log = out
+
+    for job in staged:
+        if not job.done and not job.error.startswith("move") and job.error != "":
+            tracker.note(f"Retrying {job.name}")
+            retry_single(job, delete_source)
+            tracker.tick()
+
+    clean_workdirs()
+
+
+def collect_jobs(paths, out_dir):
+    jobs = []
+    seen = set()
+
+    def add(file_path, dest_dir):
+        ext = file_path.suffix[1:].lower()
+        if ext not in FILE_CONFIGS:
+            return
+        key = file_path.resolve()
+        if key in seen:
+            return
+        seen.add(key)
+        jobs.append(Job(file_path, dest_dir, ext, FILE_CONFIGS[ext]))
+
+    for raw in paths:
+        p = Path(raw).expanduser()
+        if p.is_file():
+            add(p, out_dir if out_dir else p.parent)
+        elif p.is_dir():
+            root = p.resolve()
+            for current, dirs, files in os.walk(root):
+                dirs[:] = sorted(
+                    d for d in dirs if not d.startswith(".") and d != "__pycache__"
+                )
+                for f in sorted(files):
+                    fp = Path(current) / f
+                    if out_dir:
+                        dest = out_dir / root.name / fp.parent.relative_to(root)
+                    else:
+                        dest = fp.parent
+                    add(fp, dest)
+        else:
+            print_status(f"Not found: {raw}", "warning")
+    return jobs
+
+
+def show_found(jobs):
+    counts = {}
+    for j in jobs:
+        counts[j.ext.upper()] = counts.get(j.ext.upper(), 0) + 1
+    folders = len({j.src.parent for j in jobs})
 
     if HAS_RICH:
-        console.print(f"\nFound [cyan]{len(all_files)}[/cyan] files to process:\n")
+        console.print(
+            f"\nFound [cyan]{len(jobs)}[/cyan] files in [cyan]{folders}[/cyan] folders:\n"
+        )
         table = Table(show_header=False, box=None, padding=(0, 2))
         table.add_column(style="cyan")
         table.add_column(style="white")
-        
-        file_counts = {}
-        for f in all_files:
-            ext = f.suffix[1:].upper()
-            file_counts[ext] = file_counts.get(ext, 0) + 1
-        
-        for ext, count in sorted(file_counts.items()):
+        for ext, count in sorted(counts.items()):
             table.add_row(ext, f"{count} file{'s' if count > 1 else ''}")
-        
         console.print(table)
         console.print()
     else:
-        print(f"\nFound {len(all_files)} file(s) to process\n")
-    
-    success_count = 0
-    fail_count = 0
-    
-    for file_path in all_files:
-        if process_file(file_path):
-            success_count += 1
-        else:
-            fail_count += 1
+        print(f"\nFound {len(jobs)} file(s) in {folders} folder(s)")
+        for ext, count in sorted(counts.items()):
+            print(f"  {ext}: {count}")
+        print()
 
+
+def report_results(jobs):
+    for job in jobs:
+        print_status(job.name, "success" if job.done else "error")
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(
+        description="Mass compiler for Dota 2 panorama/particle/sound resources"
+    )
+    parser.add_argument(
+        "paths",
+        nargs="*",
+        help="files or folders (folders are scanned recursively); default: script folder",
+    )
+    parser.add_argument(
+        "--out",
+        help="write results here, mirroring the folder structure, instead of next to the sources",
+    )
+    parser.add_argument(
+        "--keep-source",
+        action="store_true",
+        help="do not delete source files after successful compile",
+    )
+    parser.add_argument(
+        "--update", action="store_true", help="re-download resourcecompiler"
+    )
+    parser.add_argument(
+        "--where",
+        action="store_true",
+        help="print where resourcecompiler is stored and exit",
+    )
+    parser.add_argument(
+        "--no-wait",
+        action="store_true",
+        help="never wait for Enter / countdown at the end",
+    )
+    return parser.parse_args()
+
+
+def pause(args):
+    if not args.no_wait:
+        input("\nPress Enter to exit...")
+
+
+def main():
+    args = parse_args()
+
+    if args.where:
+        print(TOOLS_DIR)
+        return
+
+    print_ascii_art()
+
+    if not initialize_paths(args.update):
+        pause(args)
+        return
+
+    if args.update and not args.paths:
+        pause(args)
+        return
+
+    paths = args.paths or [str(SCRIPT_DIR)]
+    out_dir = Path(args.out).expanduser().resolve() if args.out else None
+    jobs = collect_jobs(paths, out_dir)
+
+    if not jobs:
+        print_status("No supported files found", "warning")
+        supported = ", ".join(FILE_CONFIGS.keys())
+        if HAS_RICH:
+            console.print(f"\n[dim]Supported formats:[/dim] {supported}")
+        else:
+            print(f"\nSupported formats: {supported}")
+        pause(args)
+        return
+
+    show_found(jobs)
+
+    started = time.time()
+    rounds = build_rounds(jobs)
+    with ProgressTracker(len(jobs)) as tracker:
+        for round_jobs in rounds:
+            process_round(round_jobs, not args.keep_source, tracker)
+    report_results(jobs)
+
+    success_count = sum(1 for j in jobs if j.done)
+    failed = [j for j in jobs if not j.done]
+
+    for job in failed:
+        print_compiler_output(job.log, title=str(job.src))
+
+    elapsed = time.time() - started
     if HAS_RICH:
         console.print()
         summary = f"[green]{success_count}[/green] files compiled successfully"
-        if fail_count > 0:
-            summary += f" • [red]{fail_count} failed[/red]"
+        if failed:
+            summary += f" • [red]{len(failed)} failed[/red]"
+        summary += f" • {elapsed:.1f}s"
         console.print(summary)
     else:
-        print(f"\nCompleted: {success_count} successful, {fail_count} failed")
+        print(
+            f"\nCompleted: {success_count} successful, {len(failed)} failed in {elapsed:.1f}s"
+        )
 
-    if fail_count == 0 and success_count > 0:
+    if args.no_wait:
+        return
+
+    if not failed and success_count > 0:
         for remaining in (3, 2, 1):
             if HAS_RICH:
                 console.print(f"[dim]Closing in {remaining}...[/dim]", end="\r")
@@ -661,6 +779,7 @@ def main():
             console.print(" " * 30, end="\r")
     else:
         input("\nPress Enter to exit...")
+
 
 if __name__ == "__main__":
     main()

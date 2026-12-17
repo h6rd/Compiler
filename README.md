@@ -45,4 +45,4 @@ The result will be the corresponding compiled `_c` files ready for use in your m
 4. Once installed, run the Compiler script. After it copies the necessary dependency files, you can disable Proton compatibility in Steam for Dota 2 to return it to its normal state
 The Compiler will now continue to work without requiring active Workshop Tools compatibility
 
-### The method for using workshop tools on Linux was borrowed from [**Minify**](https://github.com/Egezenn/dota2-minify), thanks!
+### The method for using workshop tools on Linux was borrowed from [**Minify**](https://github.com/Egezenn/dota2-minify) & [**Dota-Modding-Community/workshoptools**](https://github.com/Dota-Modding-Community/workshoptools), thanks!
